@@ -1,1 +1,41 @@
 
+
+name: Build Taj Mahal Smart APK
+
+on: [push, workflow_dispatch]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+
+      - name: Extract ZIP
+        run: |
+          ZIP_FILE=$(find . -maxdepth 2 -iname "*.zip" -print -quit)
+          test -n "$ZIP_FILE" || { echo "ZIP not found"; exit 1; }
+          mkdir extracted
+          unzip -o "$ZIP_FILE" -d extracted
+
+      - name: Prepare and build APK
+        run: |
+          SOURCE_DIR=$(find extracted -name pubspec.yaml -print -quit | xargs dirname)
+          test -n "$SOURCE_DIR" || { echo "Flutter source not found"; exit 1; }
+          flutter create --platforms=android --org com.tajmahal.smart work/taj_mahal_smart
+          cp "$SOURCE_DIR/lib/main.dart" work/taj_mahal_smart/lib/main.dart
+          cp "$SOURCE_DIR/pubspec.yaml" work/taj_mahal_smart/pubspec.yaml
+          cd work/taj_mahal_smart
+          flutter pub get
+          flutter build apk --release
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: taj-mahal-smart-apk
+          path: work/taj_mahal_smart/build/app/outputs/flutter-apk/app-release.apk
