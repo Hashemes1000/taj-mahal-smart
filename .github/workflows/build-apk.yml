@@ -77,61 +77,47 @@ jobs:
           import re
 
           app = Path("work/android/app")
-          candidates = [
-              app / "build.gradle",
-              app / "build.gradle.kts"
-          ]
+          gradle = app / "build.gradle"
 
-          gradle = next((p for p in candidates if p.exists()), None)
-          if gradle is None:
-              raise SystemExit("ERROR: Android Gradle file not found")
+          if not gradle.exists():
+              gradle = app / "build.gradle.kts"
+
+          if not gradle.exists():
+              raise SystemExit("ERROR: Gradle file not found")
 
           s = gradle.read_text()
           kotlin = gradle.name.endswith(".kts")
 
-          if "isCoreLibraryDesugaringEnabled" not in s and "coreLibraryDesugaringEnabled" not in s:
+          if kotlin:
+              setting = "isCoreLibraryDesugaringEnabled = true"
+              dependency = 'coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")'
+          else:
+              setting = "coreLibraryDesugaringEnabled true"
+              dependency = "coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'"
+
+          if "coreLibraryDesugaringEnabled" not in s and "isCoreLibraryDesugaringEnabled" not in s:
               match = re.search(r'compileOptions\s*\{', s)
               if not match:
                   raise SystemExit("ERROR: compileOptions block not found")
-
-              setting = (
-                  "\n    isCoreLibraryDesugaringEnabled = true"
-                  if kotlin else
-                  "\n    coreLibraryDesugaringEnabled true"
-              )
-              s = s[:match.end()] + setting + s[match.end():]
+              s = s[:match.end()] + "\n        " + setting + s[match.end():]
 
           if "desugar_jdk_libs" not in s:
-              dependency = (
-                  '\ndependencies {\n    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")\n}\n'
-                  if kotlin else
-                  "\ndependencies {\n    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'\n}\n"
-              )
-
-              match = re.search(r'\ndependencies\s*\{', s)
-              if match:
-                  end = s.find("}", match.end())
-                  if end == -1:
-                      raise SystemExit("ERROR: dependencies block is incomplete")
-                  s = s[:end] + (
-                      '\n    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")'
-                      if kotlin else
-                      "\n    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'"
-                  ) + s[end:]
-              else:
-                  s += dependency
+              s += "\ndependencies {\n    " + dependency + "\n}\n"
 
           gradle.write_text(s)
 
           manifest = app / "src/main/AndroidManifest.xml"
           m = manifest.read_text()
-          permission = '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>'
 
           if "POST_NOTIFICATIONS" not in m:
-              m = m.replace("<application", permission + "\n    <application", 1)
+              m = m.replace(
+                  "<application",
+                  '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>\n    <application',
+                  1
+              )
 
           manifest.write_text(m)
-          print("Android configured:", gradle.name)
+          print("Android configured successfully.")
           PY
 
       - name: Get dependencies
