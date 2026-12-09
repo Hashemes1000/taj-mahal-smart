@@ -35,22 +35,35 @@ jobs:
           cp "$SOURCE_DIR/pubspec.yaml" work/pubspec.yaml
           cp "$SOURCE_DIR/lib/main.dart" work/lib/main.dart
 
+      - name: Fix notification code
+        working-directory: work
+        run: |
           python3 - <<'PY'
           from pathlib import Path
+          import re
 
-          p = Path("work/lib/main.dart")
+          p = Path("lib/main.dart")
           s = p.read_text()
 
-          old = "      androidScheduleMode:AndroidScheduleMode.inexactAllowWhileIdle);"
-          new = """      uiLocalNotificationDateInterpretation: UILocalNotificationDateInterpretation.absoluteTime,
-                androidScheduleMode:AndroidScheduleMode.inexactAllowWhileIdle);"""
+          if "uiLocalNotificationDateInterpretation:" not in s:
+              pattern = r'(\s*)(androidScheduleMode\s*:)'
+              s, count = re.subn(
+                  pattern,
+                  r'\1uiLocalNotificationDateInterpretation: UILocalNotificationDateInterpretation.absoluteTime,\n\1\2',
+                  s,
+                  count=1
+              )
+              if count == 0:
+                  raise SystemExit("ERROR: Notification location not found")
 
-          if old not in s:
-              raise SystemExit("محل اصلاح یادآوری پیدا نشد")
+          if "uiLocalNotificationDateInterpretation:" not in s:
+              raise SystemExit("ERROR: Notification parameter missing")
 
-          p.write_text(s.replace(old, new, 1))
-          print("Notification code fixed successfully")
+          p.write_text(s)
+          print("Notification parameter verified.")
           PY
+
+          grep -n -A2 -B2 "uiLocalNotificationDateInterpretation" lib/main.dart
 
       - name: Configure Android Desugaring
         run: |
@@ -88,7 +101,7 @@ jobs:
           if "POST_NOTIFICATIONS" not in m:
               m = m.replace("<application", permission + "\n    <application", 1)
           manifest.write_text(m)
-          print("Desugaring configured successfully")
+          print("Desugaring configured.")
           PY
 
       - name: Get dependencies
@@ -102,8 +115,17 @@ jobs:
       - name: Build APK
         working-directory: work
         run: |
-          set -o pipefail
+          set +e
           flutter build apk --release -v 2>&1 | tee build.log
+          BUILD_STATUS=${PIPESTATUS[0]}
+
+          if [ "$BUILD_STATUS" -ne 0 ]; then
+            echo "===== MAIN ERRORS ====="
+            grep -n -E "Error:|lib/main.dart:|Error when building|FAILURE:" build.log | head -40 || true
+            echo "===== BUILD LOG END ====="
+            tail -80 build.log
+            exit "$BUILD_STATUS"
+          fi
 
       - name: Upload APK
         if: success()
