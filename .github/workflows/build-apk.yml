@@ -34,6 +34,51 @@ jobs:
           cp "$SOURCE_DIR/lib/main.dart" work/taj_mahal_smart/lib/main.dart
           cp "$SOURCE_DIR/pubspec.yaml" work/taj_mahal_smart/pubspec.yaml
 
+      - name: Configure Android desugaring
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          base = Path("work/taj_mahal_smart/android/app")
+          kts = base / "build.gradle.kts"
+          groovy = base / "build.gradle"
+
+          if kts.exists():
+              path = kts
+              content = path.read_text()
+              content = content.replace(
+                  "compileOptions {",
+                  "compileOptions {\n        isCoreLibraryDesugaringEnabled = true",
+                  1
+              )
+              content = content.replace(
+                  "dependencies {",
+                  'dependencies {\n    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")',
+                  1
+              )
+          elif groovy.exists():
+              path = groovy
+              content = path.read_text()
+              content = content.replace(
+                  "compileOptions {",
+                  "compileOptions {\n        coreLibraryDesugaringEnabled true",
+                  1
+              )
+              content = content.replace(
+                  "dependencies {",
+                  "dependencies {\n    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'",
+                  1
+              )
+          else:
+              raise SystemExit("Android app Gradle file not found")
+
+          if "desugar_jdk_libs" not in content:
+              raise SystemExit("Desugaring configuration failed")
+
+          path.write_text(content)
+          print("Desugaring configured successfully")
+          PY
+
       - name: Add notification packages
         working-directory: work/taj_mahal_smart
         run: |
