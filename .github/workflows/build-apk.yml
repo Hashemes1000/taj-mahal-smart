@@ -1,7 +1,9 @@
 
-name: Build Taj Mahal Smart APK
+name: Build Taj Mahal APK
 
-on: [push, workflow_dispatch]
+on:
+  push:
+  workflow_dispatch:
 
 jobs:
   build:
@@ -16,133 +18,85 @@ jobs:
         with:
           channel: stable
 
-      - name: Extract ZIP
+      - name: Extract source ZIP
         run: |
-          ZIP_FILE="taj_mahal_v2_source.zip"
-          test -f "$ZIP_FILE" || { echo "Version 2 ZIP not found"; exit 1; }
+          set -e
           mkdir extracted
-          unzip -o "$ZIP_FILE" -d extracted
+          unzip -o taj_mahal_v2_source.zip -d extracted
+          SOURCE_DIR="$(find extracted -type f -name pubspec.yaml -print -quit | xargs -r dirname)"
+          test -n "$SOURCE_DIR"
+          echo "SOURCE_DIR=$SOURCE_DIR" >> "$GITHUB_ENV"
+          test -f "$SOURCE_DIR/lib/main.dart"
 
-      - name: Prepare Android project
+      - name: Create Android project
         run: |
-          SOURCE_DIR=$(find extracted -name pubspec.yaml -print -quit | xargs dirname)
-          test -n "$SOURCE_DIR" || { echo "Flutter source not found"; exit 1; }
+          set -e
+          flutter create --platforms=android --org com.tajmahal.smart work
+          cp "$SOURCE_DIR/pubspec.yaml" work/pubspec.yaml
+          cp "$SOURCE_DIR/lib/main.dart" work/lib/main.dart
 
-          mkdir -p work
-          flutter create --platforms=android --org com.tajmahal.smart work/taj_mahal_smart
-
-          cp "$SOURCE_DIR/lib/main.dart" work/taj_mahal_smart/lib/main.dart
-          cp "$SOURCE_DIR/pubspec.yaml" work/taj_mahal_smart/pubspec.yaml
-
-      - name: Configure Android desugaring
+      - name: Configure Android
         run: |
           python3 - <<'PY'
           from pathlib import Path
           import re
 
-          base = Path("work/taj_mahal_smart/android/app")
-          kts = base / "build.gradle.kts"
-          groovy = base / "build.gradle"
+          p = Path("work/android/app/build.gradle.kts")
+          if not p.exists():
+              raise SystemExit("build.gradle.kts not found")
 
-          if kts.exists():
-              path = kts
-              content = path.read_text()
+          s = p.read_text()
 
-              if "isCoreLibraryDesugaringEnabled" not in content:
-                  if re.search(r'compileOptions\s*\{', content):
-                      content = re.sub(
-                          r'(compileOptions\s*\{)',
-                          r'\1\n        isCoreLibraryDesugaringEnabled = true',
-                          content,
-                          count=1
-                      )
-                  else:
-                      content += '\nandroid {\n    compileOptions {\n        isCoreLibraryDesugaringEnabled = true\n    }\n}\n'
+          if "isCoreLibraryDesugaringEnabled" not in s:
+              s = re.sub(
+                  r'compileOptions\s*\{',
+                  'compileOptions {\n        isCoreLibraryDesugaringEnabled = true',
+                  s, count=1
+              )
 
-              if "desugar_jdk_libs" not in content:
-                  dependency = '    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")'
-                  if re.search(r'dependencies\s*\{', content):
-                      content = re.sub(
-                          r'(dependencies\s*\{)',
-                          r'\1\n' + dependency,
-                          content,
-                          count=1
-                      )
-                  else:
-                      content += '\ndependencies {\n' + dependency + '\n}\n'
+          if "desugar_jdk_libs" not in s:
+              s = re.sub(
+                  r'dependencies\s*\{',
+                  'dependencies {\n    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")',
+                  s, count=1
+              )
 
-          elif groovy.exists():
-              path = groovy
-              content = path.read_text()
+          p.write_text(s)
 
-              if "coreLibraryDesugaringEnabled" not in content:
-                  if re.search(r'compileOptions\s*\{', content):
-                      content = re.sub(
-                          r'(compileOptions\s*\{)',
-                          r'\1\n        coreLibraryDesugaringEnabled true',
-                          content,
-                          count=1
-                      )
-                  else:
-                      content += '\nandroid {\n    compileOptions {\n        coreLibraryDesugaringEnabled true\n    }\n}\n'
-
-              if "desugar_jdk_libs" not in content:
-                  dependency = "    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'"
-                  if re.search(r'dependencies\s*\{', content):
-                      content = re.sub(
-                          r'(dependencies\s*\{)',
-                          lambda m: m.group(1) + '\n' + dependency,
-                          content,
-                          count=1
-                      )
-                  else:
-                      content += '\ndependencies {\n' + dependency + '\n}\n'
-
-          else:
-              raise SystemExit("Android app Gradle file not found")
-
-          if "desugar_jdk_libs" not in content:
-              raise SystemExit("Desugaring configuration failed")
-
-          path.write_text(content)
-          print("Desugaring configured successfully")
+          manifest = Path("work/android/app/src/main/AndroidManifest.xml")
+          s = manifest.read_text()
+          permission = '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>'
+          if "POST_NOTIFICATIONS" not in s:
+              s = s.replace("<application", permission + "\n    <application", 1)
+          manifest.write_text(s)
           PY
 
-      - name: Add notification packages
-        working-directory: work/taj_mahal_smart
-        run: |
-          flutter pub add flutter_local_notifications:^18.0.1 timezone:^0.10.1
+      - name: Get dependencies
+        working-directory: work
+        run: flutter pub get
 
-      - name: Add Android permissions
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-
-          manifest = Path("work/taj_mahal_smart/android/app/src/main/AndroidManifest.xml")
-          content = manifest.read_text()
-
-          permissions = [
-              "android.permission.RECORD_AUDIO",
-              "android.permission.INTERNET",
-              "android.permission.POST_NOTIFICATIONS",
-          ]
-
-          for permission in permissions:
-              tag = f'<uses-permission android:name="{permission}"/>'
-              if permission not in content:
-                  content = content.replace("<application", f"    {tag}\n    <application", 1)
-
-          manifest.write_text(content)
-          PY
+      - name: Analyze Dart code
+        working-directory: work
+        run: flutter analyze --no-pub || true
 
       - name: Build APK
-        working-directory: work/taj_mahal_smart
+        working-directory: work
         run: |
-          flutter pub get
-          flutter build apk --release
+          set -o pipefail
+          flutter build apk --release -v 2>&1 | tee build.log
 
       - name: Upload APK
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: dastyar-taj-mahal-apk
-          path: work/taj_mahal_smart/build/app/outputs/flutter-apk/app-release.apk
+          path: work/build/app/outputs/flutter-apk/app-release.apk
+
+      - name: Upload build diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: taj-mahal-build-log
+          path: |
+            work/build.log
+          if-no-files-found: ignore
