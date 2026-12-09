@@ -13,6 +13,15 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Setup Java 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Show Java version
+        run: java -version
+
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
@@ -46,17 +55,14 @@ jobs:
         run: |
           python3 - <<'PY'
           from pathlib import Path
-
           p = Path("lib/main.dart")
           s = p.read_text()
-
           parameter = "uiLocalNotificationDateInterpretation:"
           if parameter not in s:
               target = "androidScheduleMode:"
               pos = s.find(target)
               if pos == -1:
                   raise SystemExit("ERROR: androidScheduleMode not found")
-
               line_start = s.rfind("\n", 0, pos) + 1
               indent = s[line_start:pos]
               addition = (
@@ -65,7 +71,6 @@ jobs:
                   "UILocalNotificationDateInterpretation.absoluteTime,\n"
               )
               s = s[:line_start] + addition + s[line_start:]
-
           p.write_text(s)
           print("Notification code checked.")
           PY
@@ -75,31 +80,25 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path
           import re
-
           app = Path("work/android/app")
           gradle = app / "build.gradle"
           if not gradle.exists():
               gradle = app / "build.gradle.kts"
-
           if not gradle.exists():
               raise SystemExit("ERROR: Gradle file not found")
-
           s = gradle.read_text()
           kotlin = gradle.name.endswith(".kts")
-
           if kotlin:
               setting = "isCoreLibraryDesugaringEnabled = true"
               dependency = 'coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")'
           else:
               setting = "coreLibraryDesugaringEnabled true"
               dependency = "coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'"
-
           if "coreLibraryDesugaringEnabled" not in s and "isCoreLibraryDesugaringEnabled" not in s:
               match = re.search(r'compileOptions\s*\{', s)
               if not match:
                   raise SystemExit("ERROR: compileOptions block not found")
               s = s[:match.end()] + "\n        " + setting + s[match.end():]
-
           if "desugar_jdk_libs" not in s:
               match = re.search(r'\ndependencies\s*\{', s)
               if match:
@@ -107,19 +106,15 @@ jobs:
                   s = s[:pos] + "\n    " + dependency + s[pos:]
               else:
                   s += "\ndependencies {\n    " + dependency + "\n}\n"
-
           gradle.write_text(s)
-
           manifest = app / "src/main/AndroidManifest.xml"
           m = manifest.read_text()
-
           if "POST_NOTIFICATIONS" not in m:
               m = m.replace(
                   "<application",
                   '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>\n    <application',
                   1
               )
-
           manifest.write_text(m)
           print("Android configuration verified.")
           PY
@@ -138,10 +133,9 @@ jobs:
           set +e
           flutter build apk --release -v 2>&1 | tee build.log
           BUILD_STATUS=${PIPESTATUS[0]}
-
           if [ "$BUILD_STATUS" -ne 0 ]; then
             echo "===== MAIN ERRORS ====="
-            grep -n -E "Error:|lib/main.dart:|Error when building|FAILURE:" build.log | head -40 || true
+            grep -n -E "Error:|lib/main.dart:|Error when building|FAILURE:|What went wrong" build.log | head -40 || true
             echo "===== LAST 100 LINES ====="
             tail -100 build.log
             exit "$BUILD_STATUS"
