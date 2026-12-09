@@ -49,8 +49,8 @@ jobs:
 
           p = Path("lib/main.dart")
           s = p.read_text()
-          parameter = "uiLocalNotificationDateInterpretation:"
 
+          parameter = "uiLocalNotificationDateInterpretation:"
           if parameter not in s:
               target = "androidScheduleMode:"
               pos = s.find(target)
@@ -78,7 +78,6 @@ jobs:
 
           app = Path("work/android/app")
           gradle = app / "build.gradle"
-
           if not gradle.exists():
               gradle = app / "build.gradle.kts"
 
@@ -102,7 +101,12 @@ jobs:
               s = s[:match.end()] + "\n        " + setting + s[match.end():]
 
           if "desugar_jdk_libs" not in s:
-              s += "\ndependencies {\n    " + dependency + "\n}\n"
+              match = re.search(r'\ndependencies\s*\{', s)
+              if match:
+                  pos = match.end()
+                  s = s[:pos] + "\n    " + dependency + s[pos:]
+              else:
+                  s += "\ndependencies {\n    " + dependency + "\n}\n"
 
           gradle.write_text(s)
 
@@ -117,7 +121,7 @@ jobs:
               )
 
           manifest.write_text(m)
-          print("Android configured successfully.")
+          print("Android configuration verified.")
           PY
 
       - name: Get dependencies
