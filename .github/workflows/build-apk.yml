@@ -1,5 +1,4 @@
 
-
 name: Build Taj Mahal Smart APK
 
 on: [push, workflow_dispatch]
@@ -7,6 +6,7 @@ on: [push, workflow_dispatch]
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -23,14 +23,47 @@ jobs:
           mkdir extracted
           unzip -o "$ZIP_FILE" -d extracted
 
-      - name: Prepare and build APK
+      - name: Prepare Android project
         run: |
           SOURCE_DIR=$(find extracted -name pubspec.yaml -print -quit | xargs dirname)
           test -n "$SOURCE_DIR" || { echo "Flutter source not found"; exit 1; }
+
+          mkdir -p work
           flutter create --platforms=android --org com.tajmahal.smart work/taj_mahal_smart
+
           cp "$SOURCE_DIR/lib/main.dart" work/taj_mahal_smart/lib/main.dart
           cp "$SOURCE_DIR/pubspec.yaml" work/taj_mahal_smart/pubspec.yaml
-          cd work/taj_mahal_smart
+
+      - name: Add notification packages
+        working-directory: work/taj_mahal_smart
+        run: |
+          flutter pub add flutter_local_notifications:^18.0.1 timezone:^0.10.1
+
+      - name: Add Android permissions
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          manifest = Path("work/taj_mahal_smart/android/app/src/main/AndroidManifest.xml")
+          content = manifest.read_text()
+
+          permissions = [
+              "android.permission.RECORD_AUDIO",
+              "android.permission.INTERNET",
+              "android.permission.POST_NOTIFICATIONS",
+          ]
+
+          for permission in permissions:
+              tag = f'<uses-permission android:name="{permission}"/>'
+              if permission not in content:
+                  content = content.replace("<application", f"    {tag}\n    <application", 1)
+
+          manifest.write_text(content)
+          PY
+
+      - name: Build APK
+        working-directory: work/taj_mahal_smart
+        run: |
           flutter pub get
           flutter build apk --release
 
