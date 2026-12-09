@@ -17,6 +17,11 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: stable
+          flutter-version: 3.29.3
+          cache: true
+
+      - name: Show Flutter version
+        run: flutter --version
 
       - name: Extract source ZIP
         run: |
@@ -27,6 +32,7 @@ jobs:
           test -n "$SOURCE_DIR"
           echo "SOURCE_DIR=$SOURCE_DIR" >> "$GITHUB_ENV"
           test -f "$SOURCE_DIR/lib/main.dart"
+          test -f "$SOURCE_DIR/pubspec.yaml"
 
       - name: Create Android project
         run: |
@@ -35,37 +41,42 @@ jobs:
           cp "$SOURCE_DIR/pubspec.yaml" work/pubspec.yaml
           cp "$SOURCE_DIR/lib/main.dart" work/lib/main.dart
 
-      - name: Fix notification code
+      - name: Fix and verify notifications
         working-directory: work
         run: |
           python3 - <<'PY'
           from pathlib import Path
-          import re
 
           p = Path("lib/main.dart")
           s = p.read_text()
 
-          if "uiLocalNotificationDateInterpretation:" not in s:
-              pattern = r'(\s*)(androidScheduleMode\s*:)'
-              s, count = re.subn(
-                  pattern,
-                  r'\1uiLocalNotificationDateInterpretation: UILocalNotificationDateInterpretation.absoluteTime,\n\1\2',
-                  s,
-                  count=1
-              )
-              if count == 0:
-                  raise SystemExit("ERROR: Notification location not found")
+          parameter = "uiLocalNotificationDateInterpretation:"
+          if parameter not in s:
+              target = "androidScheduleMode:"
+              pos = s.find(target)
 
-          if "uiLocalNotificationDateInterpretation:" not in s:
+              if pos == -1:
+                  raise SystemExit("ERROR: androidScheduleMode not found")
+
+              line_start = s.rfind("\n", 0, pos) + 1
+              indent = s[line_start:pos]
+
+              addition = (
+                  indent +
+                  "uiLocalNotificationDateInterpretation: "
+                  "UILocalNotificationDateInterpretation.absoluteTime,\n"
+              )
+
+              s = s[:line_start] + addition + s[line_start:]
+
+          if parameter not in s:
               raise SystemExit("ERROR: Notification parameter missing")
 
           p.write_text(s)
           print("Notification parameter verified.")
           PY
 
-          grep -n -A2 -B2 "uiLocalNotificationDateInterpretation" lib/main.dart
-
-      - name: Configure Android Desugaring
+      - name: Configure Android
         run: |
           python3 - <<'PY'
           from pathlib import Path
@@ -80,28 +91,29 @@ jobs:
                   'compileOptions {\n        isCoreLibraryDesugaringEnabled = true',
                   s, count=1
               )
-              if count == 0:
-                  raise SystemExit("compileOptions block not found")
+              if count != 1:
+                  raise SystemExit("ERROR: compileOptions not found")
 
           dep = 'coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")'
 
           if dep not in s:
               match = re.search(r'dependencies\s*\{', s)
-              if match:
-                  pos = match.end()
-                  s = s[:pos] + '\n    ' + dep + s[pos:]
-              else:
-                  s += '\n\ndependencies {\n    ' + dep + '\n}\n'
+              if not match:
+                  raise SystemExit("ERROR: dependencies block not found")
+              pos = match.end()
+              s = s[:pos] + "\n    " + dep + s[pos:]
 
           p.write_text(s)
 
           manifest = Path("work/android/app/src/main/AndroidManifest.xml")
           m = manifest.read_text()
           permission = '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>'
+
           if "POST_NOTIFICATIONS" not in m:
               m = m.replace("<application", permission + "\n    <application", 1)
+
           manifest.write_text(m)
-          print("Desugaring configured.")
+          print("Android configuration verified.")
           PY
 
       - name: Get dependencies
@@ -110,7 +122,7 @@ jobs:
 
       - name: Analyze Dart code
         working-directory: work
-        run: flutter analyze --no-pub || true
+        run: flutter analyze --no-pub
 
       - name: Build APK
         working-directory: work
@@ -122,8 +134,8 @@ jobs:
           if [ "$BUILD_STATUS" -ne 0 ]; then
             echo "===== MAIN ERRORS ====="
             grep -n -E "Error:|lib/main.dart:|Error when building|FAILURE:" build.log | head -40 || true
-            echo "===== BUILD LOG END ====="
-            tail -80 build.log
+            echo "===== LAST 100 LINES ====="
+            tail -100 build.log
             exit "$BUILD_STATUS"
           fi
 
