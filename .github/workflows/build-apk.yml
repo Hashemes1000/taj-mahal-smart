@@ -35,7 +35,7 @@ jobs:
           cp "$SOURCE_DIR/pubspec.yaml" work/pubspec.yaml
           cp "$SOURCE_DIR/lib/main.dart" work/lib/main.dart
 
-      - name: Configure Android
+      - name: Configure Android Desugaring
         run: |
           python3 - <<'PY'
           from pathlib import Path
@@ -48,27 +48,37 @@ jobs:
           s = p.read_text()
 
           if "isCoreLibraryDesugaringEnabled" not in s:
-              s = re.sub(
+              s, count = re.subn(
                   r'compileOptions\s*\{',
                   'compileOptions {\n        isCoreLibraryDesugaringEnabled = true',
                   s, count=1
               )
+              if count == 0:
+                  raise SystemExit("compileOptions block not found")
 
-          if "desugar_jdk_libs" not in s:
-              s = re.sub(
-                  r'dependencies\s*\{',
-                  'dependencies {\n    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")',
-                  s, count=1
-              )
+          dep = 'coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")'
+
+          if dep not in s:
+              match = re.search(r'dependencies\s*\{', s)
+              if match:
+                  pos = match.end()
+                  s = s[:pos] + '\n    ' + dep + s[pos:]
+              else:
+                  s += '\n\ndependencies {\n    ' + dep + '\n}\n'
 
           p.write_text(s)
 
+          if dep not in p.read_text():
+              raise SystemExit("Desugaring dependency missing")
+
+          print("Desugaring configured successfully")
+
           manifest = Path("work/android/app/src/main/AndroidManifest.xml")
-          s = manifest.read_text()
+          m = manifest.read_text()
           permission = '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>'
-          if "POST_NOTIFICATIONS" not in s:
-              s = s.replace("<application", permission + "\n    <application", 1)
-          manifest.write_text(s)
+          if "POST_NOTIFICATIONS" not in m:
+              m = m.replace("<application", permission + "\n    <application", 1)
+          manifest.write_text(m)
           PY
 
       - name: Get dependencies
@@ -97,6 +107,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: taj-mahal-build-log
-          path: |
-            work/build.log
+          path: work/build.log
           if-no-files-found: ignore
