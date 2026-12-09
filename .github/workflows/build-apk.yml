@@ -18,8 +18,8 @@ jobs:
 
       - name: Extract ZIP
         run: |
-          ZIP_FILE=$(find . -maxdepth 2 -iname "*.zip" -print -quit)
-          test -n "$ZIP_FILE" || { echo "ZIP not found"; exit 1; }
+          ZIP_FILE="taj_mahal_v2_source.zip"
+          test -f "$ZIP_FILE" || { echo "Version 2 ZIP not found"; exit 1; }
           mkdir extracted
           unzip -o "$ZIP_FILE" -d extracted
 
@@ -38,6 +38,7 @@ jobs:
         run: |
           python3 - <<'PY'
           from pathlib import Path
+          import re
 
           base = Path("work/taj_mahal_smart/android/app")
           kts = base / "build.gradle.kts"
@@ -46,29 +47,57 @@ jobs:
           if kts.exists():
               path = kts
               content = path.read_text()
-              content = content.replace(
-                  "compileOptions {",
-                  "compileOptions {\n        isCoreLibraryDesugaringEnabled = true",
-                  1
-              )
-              content = content.replace(
-                  "dependencies {",
-                  'dependencies {\n    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")',
-                  1
-              )
+
+              if "isCoreLibraryDesugaringEnabled" not in content:
+                  if re.search(r'compileOptions\s*\{', content):
+                      content = re.sub(
+                          r'(compileOptions\s*\{)',
+                          r'\1\n        isCoreLibraryDesugaringEnabled = true',
+                          content,
+                          count=1
+                      )
+                  else:
+                      content += '\nandroid {\n    compileOptions {\n        isCoreLibraryDesugaringEnabled = true\n    }\n}\n'
+
+              if "desugar_jdk_libs" not in content:
+                  dependency = '    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")'
+                  if re.search(r'dependencies\s*\{', content):
+                      content = re.sub(
+                          r'(dependencies\s*\{)',
+                          r'\1\n' + dependency,
+                          content,
+                          count=1
+                      )
+                  else:
+                      content += '\ndependencies {\n' + dependency + '\n}\n'
+
           elif groovy.exists():
               path = groovy
               content = path.read_text()
-              content = content.replace(
-                  "compileOptions {",
-                  "compileOptions {\n        coreLibraryDesugaringEnabled true",
-                  1
-              )
-              content = content.replace(
-                  "dependencies {",
-                  "dependencies {\n    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'",
-                  1
-              )
+
+              if "coreLibraryDesugaringEnabled" not in content:
+                  if re.search(r'compileOptions\s*\{', content):
+                      content = re.sub(
+                          r'(compileOptions\s*\{)',
+                          r'\1\n        coreLibraryDesugaringEnabled true',
+                          content,
+                          count=1
+                      )
+                  else:
+                      content += '\nandroid {\n    compileOptions {\n        coreLibraryDesugaringEnabled true\n    }\n}\n'
+
+              if "desugar_jdk_libs" not in content:
+                  dependency = "    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'"
+                  if re.search(r'dependencies\s*\{', content):
+                      content = re.sub(
+                          r'(dependencies\s*\{)',
+                          lambda m: m.group(1) + '\n' + dependency,
+                          content,
+                          count=1
+                      )
+                  else:
+                      content += '\ndependencies {\n' + dependency + '\n}\n'
+
           else:
               raise SystemExit("Android app Gradle file not found")
 
@@ -115,5 +144,5 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: taj-mahal-smart-apk
+          name: dastyar-taj-mahal-apk
           path: work/taj_mahal_smart/build/app/outputs/flutter-apk/app-release.apk
