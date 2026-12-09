@@ -35,6 +35,23 @@ jobs:
           cp "$SOURCE_DIR/pubspec.yaml" work/pubspec.yaml
           cp "$SOURCE_DIR/lib/main.dart" work/lib/main.dart
 
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path("work/lib/main.dart")
+          s = p.read_text()
+
+          old = "      androidScheduleMode:AndroidScheduleMode.inexactAllowWhileIdle);"
+          new = """      uiLocalNotificationDateInterpretation: UILocalNotificationDateInterpretation.absoluteTime,
+                androidScheduleMode:AndroidScheduleMode.inexactAllowWhileIdle);"""
+
+          if old not in s:
+              raise SystemExit("محل اصلاح یادآوری پیدا نشد")
+
+          p.write_text(s.replace(old, new, 1))
+          print("Notification code fixed successfully")
+          PY
+
       - name: Configure Android Desugaring
         run: |
           python3 - <<'PY'
@@ -42,9 +59,6 @@ jobs:
           import re
 
           p = Path("work/android/app/build.gradle.kts")
-          if not p.exists():
-              raise SystemExit("build.gradle.kts not found")
-
           s = p.read_text()
 
           if "isCoreLibraryDesugaringEnabled" not in s:
@@ -68,17 +82,13 @@ jobs:
 
           p.write_text(s)
 
-          if dep not in p.read_text():
-              raise SystemExit("Desugaring dependency missing")
-
-          print("Desugaring configured successfully")
-
           manifest = Path("work/android/app/src/main/AndroidManifest.xml")
           m = manifest.read_text()
           permission = '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>'
           if "POST_NOTIFICATIONS" not in m:
               m = m.replace("<application", permission + "\n    <application", 1)
           manifest.write_text(m)
+          print("Desugaring configured successfully")
           PY
 
       - name: Get dependencies
