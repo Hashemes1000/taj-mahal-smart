@@ -11,10 +11,10 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Setup Java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
@@ -26,41 +26,73 @@ jobs:
           flutter-version: '3.29.3'
           cache: true
 
-      - name: Extract app source
+      - name: Extract and locate Flutter app
+        shell: bash
         run: |
+          set -euo pipefail
           mkdir -p work
-          unzip -q taj_mahal_v2_source.zip -d work
-          test -f work/pubspec.yaml
-          test -d work/android
-          test -d work/lib
+
+          if [ ! -f taj_mahal_v2_source.zip ]; then
+            echo "::error::Source ZIP not found"
+            exit 1
+          fi
+
+          unzip -oq taj_mahal_v2_source.zip -d work
+
+          APP_DIR=""
+          while IFS= read -r candidate; do
+            dir="$(dirname "$candidate")"
+            if [ -d "$dir/android" ] && [ -d "$dir/lib" ]; then
+              APP_DIR="$dir"
+              break
+            fi
+          done < <(find work -name pubspec.yaml -type f)
+
+          if [ -z "$APP_DIR" ]; then
+            echo "::error::Flutter project not found"
+            find work -maxdepth 5 -type d
+            exit 1
+          fi
+
+          echo "APP_DIR=$APP_DIR" >> "$GITHUB_ENV"
+          echo "Found project: $APP_DIR"
 
       - name: Configure Android
         run: |
           python3 - <<'PY'
           from pathlib import Path
+          import os
           import re
 
-          app = Path("work/android/app")
+          project = Path(os.environ["APP_DIR"])
+          app = project / "android" / "app"
           gradle = app / "build.gradle"
+
           if not gradle.exists():
               gradle = app / "build.gradle.kts"
+
           if not gradle.exists():
               raise SystemExit("Gradle file not found")
 
           s = gradle.read_text()
           kotlin = gradle.name.endswith(".kts")
 
-          if kotlin:
-              setting = "isCoreLibraryDesugaringEnabled = true"
-              dependency = 'coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")'
-          else:
-              setting = "coreLibraryDesugaringEnabled true"
-              dependency = "coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'"
+          setting = (
+              "isCoreLibraryDesugaringEnabled = true"
+              if kotlin else "coreLibraryDesugaringEnabled true"
+          )
+
+          dependency = (
+              'coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")'
+              if kotlin else
+              "coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'"
+          )
 
           if "desugar_jdk_libs" not in s:
               match = re.search(r'compileOptions\s*\{', s)
               if not match:
                   raise SystemExit("compileOptions not found")
+
               s = s[:match.end()] + "\n        " + setting + s[match.end():]
 
               match = re.search(r'\ndependencies\s*\{', s)
@@ -72,43 +104,48 @@ jobs:
           gradle.write_text(s)
 
           manifest = app / "src/main/AndroidManifest.xml"
-          m = manifest.read_text()
 
-          permissions = [
-              '    <uses-permission android:name="android.permission.INTERNET"/>',
-              '    <uses-permission android:name="android.permission.RECORD_AUDIO"/>',
-              '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>'
-          ]
+          if manifest.exists():
+              m = manifest.read_text()
 
-          for permission in permissions:
-              name = permission.split('"')[1]
-              if name not in m:
-                  m = m.replace("<application", permission + "\n    <application", 1)
+              permissions = [
+                  '    <uses-permission android:name="android.permission.INTERNET"/>',
+                  '    <uses-permission android:name="android.permission.RECORD_AUDIO"/>',
+                  '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>'
+              ]
 
-          if "<queries>" not in m:
-              queries = """    <queries>
-                  <intent>
-                      <action android:name="android.speech.RecognitionService"/>
-                  </intent>
-              </queries>
+              for permission in permissions:
+                  name = permission.split('"')[1]
+                  if name not in m:
+                      m = m.replace("<application", permission + "\n    <application", 1)
+
+              if "<queries>" not in m:
+                  queries = """    <queries>
+              <intent>
+                  <action android:name="android.speech.RecognitionService"/>
+              </intent>
+          </queries>
           """
-              m = m.replace("<application", queries + "    <application", 1)
+                  m = m.replace("<application", queries + "    <application", 1)
 
-          manifest.write_text(m)
+              manifest.write_text(m)
+
           print("Android configured")
           PY
 
       - name: Install dependencies
-        working-directory: work
-        run: flutter pub get
+        run: |
+          cd "$APP_DIR"
+          flutter pub get
 
       - name: Build APK
-        working-directory: work
-        run: flutter build apk --release
+        run: |
+          cd "$APP_DIR"
+          flutter build apk --release
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: taj-mahal-smart-apk
-          path: work/build/app/outputs/flutter-apk/app-release.apk
+          path: ${{ env.APP_DIR }}/build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
