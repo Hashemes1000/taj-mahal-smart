@@ -1,8 +1,7 @@
-
-      - name: Fix Android NDK and Desugaring
-        shell: bash
-        run: |
-          set -euo pipefail
+-name: Fix Android NDK and Desugaring
+shell: bash
+run:|
+  set -euo pipefail
 
           python3 - <<'PY'
           from pathlib import Path
