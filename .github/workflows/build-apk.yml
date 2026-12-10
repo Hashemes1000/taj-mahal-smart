@@ -1,157 +1,65 @@
 
-name: Build Taj Mahal APK
-
-on:
-  push:
-  workflow_dispatch:
-
-jobs:
-  build:
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Java 17
-        uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: '17'
-
-      - name: Show Java version
-        run: java -version
-
-      - name: Setup Flutter
-        uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-          flutter-version: 3.29.3
-          cache: true
-
-      - name: Show Flutter version
-        run: flutter --version
-
-      - name: Extract source ZIP
-        run: |
-          set -e
-          mkdir extracted
-          unzip -o taj_mahal_v2_source.zip -d extracted
-          SOURCE_DIR="$(find extracted -type f -name pubspec.yaml -print -quit | xargs -r dirname)"
-          test -n "$SOURCE_DIR"
-          echo "SOURCE_DIR=$SOURCE_DIR" >> "$GITHUB_ENV"
-          test -f "$SOURCE_DIR/lib/main.dart"
-          test -f "$SOURCE_DIR/pubspec.yaml"
-
-      - name: Create Android project
-        run: |
-          set -e
-          flutter create --platforms=android --org com.tajmahal.smart work
-          cp "$SOURCE_DIR/pubspec.yaml" work/pubspec.yaml
-          cp "$SOURCE_DIR/lib/main.dart" work/lib/main.dart
-
-      - name: Fix notifications
-        working-directory: work
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          p = Path("lib/main.dart")
-          s = p.read_text()
-          parameter = "uiLocalNotificationDateInterpretation:"
-          if parameter not in s:
-              target = "androidScheduleMode:"
-              pos = s.find(target)
-              if pos == -1:
-                  raise SystemExit("ERROR: androidScheduleMode not found")
-              line_start = s.rfind("\n", 0, pos) + 1
-              indent = s[line_start:pos]
-              addition = (
-                  indent +
-                  "uiLocalNotificationDateInterpretation: "
-                  "UILocalNotificationDateInterpretation.absoluteTime,\n"
-              )
-              s = s[:line_start] + addition + s[line_start:]
-          p.write_text(s)
-          print("Notification code checked.")
-          PY
-
       - name: Configure Android
         run: |
           python3 - <<'PY'
           from pathlib import Path
           import re
+
           app = Path("work/android/app")
           gradle = app / "build.gradle"
           if not gradle.exists():
               gradle = app / "build.gradle.kts"
           if not gradle.exists():
               raise SystemExit("ERROR: Gradle file not found")
+
           s = gradle.read_text()
           kotlin = gradle.name.endswith(".kts")
+
           if kotlin:
               setting = "isCoreLibraryDesugaringEnabled = true"
               dependency = 'coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")'
           else:
               setting = "coreLibraryDesugaringEnabled true"
               dependency = "coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'"
+
           if "coreLibraryDesugaringEnabled" not in s and "isCoreLibraryDesugaringEnabled" not in s:
               match = re.search(r'compileOptions\s*\{', s)
               if not match:
                   raise SystemExit("ERROR: compileOptions block not found")
               s = s[:match.end()] + "\n        " + setting + s[match.end():]
+
           if "desugar_jdk_libs" not in s:
               match = re.search(r'\ndependencies\s*\{', s)
               if match:
-                  pos = match.end()
-                  s = s[:pos] + "\n    " + dependency + s[pos:]
+                  s = s[:match.end()] + "\n    " + dependency + s[match.end():]
               else:
                   s += "\ndependencies {\n    " + dependency + "\n}\n"
+
           gradle.write_text(s)
+
           manifest = app / "src/main/AndroidManifest.xml"
           m = manifest.read_text()
-          if "POST_NOTIFICATIONS" not in m:
-              m = m.replace(
-                  "<application",
-                  '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>\n    <application',
-                  1
-              )
+
+          permissions = [
+              '    <uses-permission android:name="android.permission.INTERNET"/>',
+              '    <uses-permission android:name="android.permission.RECORD_AUDIO"/>',
+              '    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>'
+          ]
+
+          for permission in permissions:
+              name = permission.split('"')[1]
+              if name not in m:
+                  m = m.replace("<application", permission + "\n    <application", 1)
+
+          if "<queries>" not in m:
+              queries = """    <queries>
+                  <intent>
+                      <action android:name="android.speech.RecognitionService"/>
+                  </intent>
+              </queries>
+          """
+              m = m.replace("<application", queries + "    <application", 1)
+
           manifest.write_text(m)
-          print("Android configuration verified.")
+          print("Android permissions configured.")
           PY
-
-      - name: Get dependencies
-        working-directory: work
-        run: flutter pub get
-
-      - name: Analyze Dart code
-        working-directory: work
-        run: flutter analyze --no-pub || true
-
-      - name: Build APK
-        working-directory: work
-        run: |
-          set +e
-          flutter build apk --release -v 2>&1 | tee build.log
-          BUILD_STATUS=${PIPESTATUS[0]}
-          if [ "$BUILD_STATUS" -ne 0 ]; then
-            echo "===== MAIN ERRORS ====="
-            grep -n -E "Error:|lib/main.dart:|Error when building|FAILURE:|What went wrong" build.log | head -40 || true
-            echo "===== LAST 100 LINES ====="
-            tail -100 build.log
-            exit "$BUILD_STATUS"
-          fi
-
-      - name: Upload APK
-        if: success()
-        uses: actions/upload-artifact@v4
-        with:
-          name: dastyar-taj-mahal-apk
-          path: work/build/app/outputs/flutter-apk/app-release.apk
-
-      - name: Upload build diagnostics
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: taj-mahal-build-log
-          path: work/build.log
-          if-no-files-found: ignore
