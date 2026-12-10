@@ -26,10 +26,11 @@ jobs:
           flutter-version: '3.29.3'
           cache: true
 
-      - name: Extract and locate Flutter app
+      - name: Extract and Prepare Flutter Project
         shell: bash
         run: |
           set -euo pipefail
+
           mkdir -p work
 
           if [ ! -f taj_mahal_v2_source.zip ]; then
@@ -40,25 +41,37 @@ jobs:
           unzip -oq taj_mahal_v2_source.zip -d work
 
           APP_DIR=""
+
           while IFS= read -r candidate; do
             dir="$(dirname "$candidate")"
-            if [ -d "$dir/android" ] && [ -d "$dir/lib" ]; then
+
+            if [ -f "$dir/lib/main.dart" ]; then
               APP_DIR="$dir"
               break
             fi
           done < <(find work -name pubspec.yaml -type f)
 
           if [ -z "$APP_DIR" ]; then
-            echo "::error::Flutter project not found"
-            find work -maxdepth 5 -type d
+            echo "::error::Flutter source not found"
+            find work -maxdepth 6 -type f | head -200
             exit 1
           fi
 
+          echo "Flutter project found: $APP_DIR"
+
+          cd "$APP_DIR"
+
+          if [ ! -d android ]; then
+            flutter create --platforms=android --org com.tajmahal .
+          fi
+
           echo "APP_DIR=$APP_DIR" >> "$GITHUB_ENV"
-          echo "Found project: $APP_DIR"
 
       - name: Configure Android
+        shell: bash
         run: |
+          set -euo pipefail
+
           python3 - <<'PY'
           from pathlib import Path
           import os
@@ -66,8 +79,8 @@ jobs:
 
           project = Path(os.environ["APP_DIR"])
           app = project / "android" / "app"
-          gradle = app / "build.gradle"
 
+          gradle = app / "build.gradle"
           if not gradle.exists():
               gradle = app / "build.gradle.kts"
 
@@ -90,10 +103,8 @@ jobs:
 
           if "desugar_jdk_libs" not in s:
               match = re.search(r'compileOptions\s*\{', s)
-              if not match:
-                  raise SystemExit("compileOptions not found")
-
-              s = s[:match.end()] + "\n        " + setting + s[match.end():]
+              if match:
+                  s = s[:match.end()] + "\n        " + setting + s[match.end():]
 
               match = re.search(r'\ndependencies\s*\{', s)
               if match:
@@ -130,15 +141,15 @@ jobs:
 
               manifest.write_text(m)
 
-          print("Android configured")
+          print("Android configuration completed")
           PY
 
-      - name: Install dependencies
+      - name: Install Dependencies
         run: |
           cd "$APP_DIR"
           flutter pub get
 
-      - name: Build APK
+      - name: Build Release APK
         run: |
           cd "$APP_DIR"
           flutter build apk --release
