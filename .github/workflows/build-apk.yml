@@ -1,66 +1,67 @@
--name: Fix Android NDK and Desugaring
-shell: bash
-run:|
-  set -euo pipefail
 
-          python3 - <<'PY'
-          from pathlib import Path
-          import os
-          import re
+name: Build Taj Mahal APK
 
-          project = Path(os.environ["APP_DIR"])
-          gradle = project / "android/app/build.gradle.kts"
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
 
-          if not gradle.exists():
-              gradle = project / "android/app/build.gradle"
+jobs:
+  build:
+    runs-on: ubuntu-latest
 
-          if not gradle.exists():
-              raise SystemExit("Gradle file not found")
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
 
-          s = gradle.read_text()
-          kotlin = gradle.name.endswith(".kts")
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
 
-          if kotlin:
-              ndk = 'ndkVersion = "27.0.12077973"'
-              setting = 'isCoreLibraryDesugaringEnabled = true'
-              dependency = 'coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")'
-          else:
-              ndk = 'ndkVersion "27.0.12077973"'
-              setting = 'coreLibraryDesugaringEnabled true'
-              dependency = "coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'"
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
 
-          if re.search(r'ndkVersion\s*[= ]', s):
-              s = re.sub(r'ndkVersion\s*[= ]+[^\n]+', ndk, s, count=1)
-          else:
-              s = re.sub(r'android\s*\{', lambda m: m.group(0) + '\n    ' + ndk, s, count=1)
+      - name: Prepare Flutter Project
+        shell: bash
+        run: |
+          set -euo pipefail
 
-          if 'isCoreLibraryDesugaringEnabled' not in s and 'coreLibraryDesugaringEnabled' not in s:
-              if re.search(r'compileOptions\s*\{', s):
-                  s = re.sub(
-                      r'(compileOptions\s*\{)',
-                      r'\1\n        ' + setting,
-                      s,
-                      count=1
-                  )
-              else:
-                  s = re.sub(
-                      r'(android\s*\{)',
-                      r'\1\n    compileOptions {\n        ' + setting + '\n    }',
-                      s,
-                      count=1
-                  )
+          mkdir -p extracted
 
-          if 'desugar_jdk_libs' not in s:
-              if re.search(r'dependencies\s*\{', s):
-                  s = re.sub(
-                      r'(dependencies\s*\{)',
-                      r'\1\n    ' + dependency,
-                      s,
-                      count=1
-                  )
-              else:
-                  s += '\ndependencies {\n    ' + dependency + '\n}\n'
+          unzip -o taj_mahal_v2_source.zip -d extracted
 
-          gradle.write_text(s)
-          print("NDK 27 and core library desugaring configured")
-          PY
+          MAIN_FILE=$(find extracted -type f -path '*/lib/main.dart' | head -n 1)
+
+          if [ -z "$MAIN_FILE" ]; then
+            echo "Flutter main.dart not found in source ZIP"
+            exit 1
+          fi
+
+          APP_DIR=$(dirname "$(dirname "$MAIN_FILE")")
+
+          if [ ! -f "$APP_DIR/pubspec.yaml" ]; then
+            cp pubspec.yaml "$APP_DIR/pubspec.yaml"
+          fi
+
+          cd "$APP_DIR"
+
+          flutter create --platforms=android --org com.tajmahal .
+
+          flutter pub get
+
+          flutter build apk --release
+
+          mkdir -p "$GITHUB_WORKSPACE/output"
+          cp build/app/outputs/flutter-apk/app-release.apk "$GITHUB_WORKSPACE/output/taj-mahal-smart.apk"
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: taj-mahal-smart-apk
+          path: output/taj-mahal-smart.apk
+          if-no-files-found: error
