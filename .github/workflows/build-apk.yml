@@ -135,10 +135,29 @@ jobs:
 
           echo "APP_DIR=$APP_DIR" >> "$GITHUB_ENV"
 
+      - name: Package Extracted Source for Review
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$APP_DIR"
+          zip -qr "$GITHUB_WORKSPACE/taj-mahal-source-review.zip" lib pubspec.yaml
+          
+      - name: Upload Source Review Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: taj-mahal-source-review
+          path: taj-mahal-source-review.zip
+          if-no-files-found: error
+
       - name: Install Dependencies
         run: |
           cd "$APP_DIR"
           flutter pub get
+
+      - name: Validate Dart Syntax
+        run: |
+          cd "$APP_DIR"
+          dart format --output=none lib
 
       - name: Build Release APK
         run: |
