@@ -6,12 +6,16 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.BroadcastReceiver
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.media.MediaRecorder
+import android.net.Uri
 import android.os.Build
 import android.os.IBinder
+import android.os.ParcelFileDescriptor
+import android.provider.MediaStore
 import android.telephony.TelephonyManager
 import android.util.Log
 import java.io.File
@@ -23,6 +27,8 @@ class CallRecordingService : Service() {
     private var recorder: MediaRecorder? = null
     private var receiverRegistered = false
     private var recordingFile: File? = null
+    private var pendingRecordingUri: Uri? = null
+    private var recordingDescriptor: ParcelFileDescriptor? = null
 
     private val phoneReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -52,7 +58,6 @@ class CallRecordingService : Service() {
             startForeground(NOTIFICATION_ID, notification,
                 android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
         } else startForeground(NOTIFICATION_ID, notification)
-
         val telephony = getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager
         if (telephony.callState == TelephonyManager.CALL_STATE_OFFHOOK) startRecording()
         return START_STICKY
@@ -76,51 +81,98 @@ class CallRecordingService : Service() {
     private fun startRecording() {
         if (recorder != null) return
         try {
-            val folder = File(getExternalFilesDir(null), "TajMahalCalls")
-            if (!folder.exists() && !folder.mkdirs()) throw IllegalStateException("پوشه ذخیره‌سازی ساخته نشد")
             val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-            val output = File(folder, "Call_$stamp.m4a")
-            val mediaRecorder = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(this) else {
-                @Suppress("DEPRECATION")
-                MediaRecorder()
+            val mediaRecorder = createRecorder()
+            if (Build.VERSION.SDK_INT >= 29) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Audio.Media.DISPLAY_NAME, "Call_$stamp.m4a")
+                    put(MediaStore.Audio.Media.MIME_TYPE, "audio/mp4")
+                    put(MediaStore.Audio.Media.RELATIVE_PATH, "Music/TajMahalCalls")
+                    put(MediaStore.Audio.Media.IS_PENDING, 1)
+                }
+                val uri = contentResolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
+                    ?: throw IllegalStateException("ساخت فایل در پوشه Music ممکن نشد")
+                pendingRecordingUri = uri
+                recordingDescriptor = contentResolver.openFileDescriptor(uri, "w")
+                    ?: throw IllegalStateException("باز کردن فایل ذخیره‌سازی ممکن نشد")
+                mediaRecorder.setOutputFile(recordingDescriptor!!.fileDescriptor)
+            } else {
+                val folder = File(getExternalFilesDir(null), "TajMahalCalls")
+                if (!folder.exists() && !folder.mkdirs()) throw IllegalStateException("پوشه ذخیره‌سازی ساخته نشد")
+                val output = File(folder, "Call_$stamp.m4a")
+                mediaRecorder.setOutputFile(output.absolutePath)
+                recordingFile = output
             }
-            mediaRecorder.setAudioSource(MediaRecorder.AudioSource.MIC)
-            mediaRecorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-            mediaRecorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-            mediaRecorder.setAudioSamplingRate(44100)
-            mediaRecorder.setAudioEncodingBitRate(128000)
-            mediaRecorder.setOutputFile(output.absolutePath)
             mediaRecorder.prepare()
             mediaRecorder.start()
             recorder = mediaRecorder
-            recordingFile = output
             updateNotification("در حال ضبط؛ برای شنیدن طرف مقابل بلندگو را روشن کنید")
         } catch (e: Exception) {
             Log.e(TAG, "Recording could not start", e)
-            releaseRecorder()
+            try { mediaRecorder.reset() } catch (_: Exception) { }
+            try { mediaRecorder.release() } catch (_: Exception) { }
+            closeRecordingDescriptor()
+            pendingRecordingUri?.let { try { contentResolver.delete(it, null, null) } catch (_: Exception) { } }
+            pendingRecordingUri = null
+            recordingFile?.delete()
+            recordingFile = null
             updateNotification("ضبط شروع نشد؛ محدودیت دستگاه یا مجوز میکروفون")
         }
     }
 
-    private fun stopRecording() {
-        val active = recorder ?: return
-        try { active.stop() } catch (e: RuntimeException) {
-            recordingFile?.delete()
-            Log.w(TAG, "Recording was too short to finalize", e)
-        } finally {
-            try { active.reset() } catch (_: Exception) {}
-            try { active.release() } catch (_: Exception) {}
-            recorder = null
-            recordingFile = null
+    private fun createRecorder(): MediaRecorder {
+        val mediaRecorder = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(this) else {
+            @Suppress("DEPRECATION")
+            MediaRecorder()
         }
-        updateNotification("تماس پایان یافت؛ منتظر تماس بعدی")
+        mediaRecorder.setAudioSource(MediaRecorder.AudioSource.MIC)
+        mediaRecorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+        mediaRecorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+        mediaRecorder.setAudioSamplingRate(44100)
+        mediaRecorder.setAudioEncodingBitRate(128000)
+        return mediaRecorder
     }
 
-    private fun releaseRecorder() {
-        try { recorder?.reset() } catch (_: Exception) {}
-        try { recorder?.release() } catch (_: Exception) {}
-        recorder = null
+    private fun stopRecording() {
+        val active = recorder ?: return
+        var finalized = false
+        try {
+            active.stop()
+            finalized = true
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "Recording was too short to finalize", e)
+        } finally {
+            try { active.reset() } catch (_: Exception) { }
+            try { active.release() } catch (_: Exception) { }
+            recorder = null
+        }
+        closeRecordingDescriptor()
+        if (Build.VERSION.SDK_INT >= 29) {
+            val uri = pendingRecordingUri
+            if (uri != null) {
+                try {
+                    if (finalized) {
+                        val values = ContentValues().apply { put(MediaStore.Audio.Media.IS_PENDING, 0) }
+                        val count = contentResolver.update(uri, values, null, null)
+                        if (count == 0) throw IllegalStateException("ثبت نهایی فایل در حافظه ناموفق بود")
+                    } else contentResolver.delete(uri, null, null)
+                } catch (e: Exception) {
+                    Log.e(TAG, "Could not finalize saved recording", e)
+                    try { contentResolver.delete(uri, null, null) } catch (_: Exception) { }
+                }
+            }
+            pendingRecordingUri = null
+        } else if (!finalized) {
+            recordingFile?.delete()
+        }
         recordingFile = null
+        sendBroadcast(Intent(ACTION_RECORDINGS_CHANGED).setPackage(packageName))
+        updateNotification(if (finalized) "تماس پایان یافت؛ فایل در Music/TajMahalCalls ذخیره شد" else "ضبط کوتاه بود و فایل ناقص حذف شد")
+    }
+
+    private fun closeRecordingDescriptor() {
+        try { recordingDescriptor?.close() } catch (_: Exception) { }
+        recordingDescriptor = null
     }
 
     private fun updateNotification(message: String) {
@@ -157,8 +209,9 @@ class CallRecordingService : Service() {
 
     override fun onDestroy() {
         stopRecording()
+        closeRecordingDescriptor()
         if (receiverRegistered) {
-            try { unregisterReceiver(phoneReceiver) } catch (_: Exception) {}
+            try { unregisterReceiver(phoneReceiver) } catch (_: Exception) { }
             receiverRegistered = false
         }
         super.onDestroy()
@@ -167,6 +220,7 @@ class CallRecordingService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     companion object {
+        const val ACTION_RECORDINGS_CHANGED = "com.tajmahal.callrecorder.RECORDINGS_CHANGED"
         private const val TAG = "TajMahalRecorder"
         private const val CHANNEL_ID = "taj_mahal_call_recording"
         private const val NOTIFICATION_ID = 7301
