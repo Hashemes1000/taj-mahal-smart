@@ -1,4 +1,3 @@
-
 name: Build Taj Mahal APK
 
 on:
@@ -15,7 +14,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Java
+      - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -25,67 +24,130 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: stable
+          flutter-version: '3.29.3'
+          cache: true
 
-      - name: Prepare Flutter Project
+      - name: Extract and Prepare Flutter Project
         shell: bash
         run: |
           set -euo pipefail
+          mkdir -p work
+          unzip -oq taj_mahal_v2_source.zip -d work
 
-          mkdir -p extracted
-          unzip -o taj_mahal_v2_source.zip -d extracted
+          APP_DIR=""
+          while IFS= read -r candidate; do
+            dir="$(dirname "$candidate")"
+            if [ -f "$dir/lib/main.dart" ]; then
+              APP_DIR="$dir"
+              break
+            fi
+          done < <(find work -name pubspec.yaml -type f)
 
-          MAIN_FILE=$(find extracted -type f -path '*/lib/main.dart' | head -n 1)
-
-          if [ -z "$MAIN_FILE" ]; then
-            echo "Flutter main.dart not found"
+          if [ -z "$APP_DIR" ]; then
+            echo "::error::Flutter source not found in taj_mahal_v2_source.zip"
+            find work -maxdepth 6 -type f | head -200
             exit 1
           fi
 
-          APP_DIR=$(dirname "$(dirname "$MAIN_FILE")")
-
-          if [ ! -f "$APP_DIR/pubspec.yaml" ]; then
-            cp pubspec.yaml "$APP_DIR/pubspec.yaml"
-          fi
-
           cd "$APP_DIR"
-
-          flutter create --platforms=android --org com.tajmahal .
+          if [ ! -d android ]; then
+            flutter create --platforms=android --org com.tajmahal .
+          fi
 
           python3 - <<'PY'
           from pathlib import Path
           import re
 
-          p = Path("android/app/build.gradle.kts")
-          s = p.read_text()
+          gradle = Path("android/app/build.gradle.kts")
+          if not gradle.exists():
+              raise SystemExit("android/app/build.gradle.kts not found")
 
+          s = gradle.read_text()
+
+          # Use the NDK version required by the Android plugins.
+          if re.search(r'ndkVersion\s*=', s):
+              s = re.sub(r'ndkVersion\s*=\s*["\'][^"\']+["\']',
+                         'ndkVersion = "27.0.12077973"', s, count=1)
+          else:
+              s = re.sub(r'android\s*\{',
+                         'android {\n    ndkVersion = "27.0.12077973"',
+                         s, count=1)
+
+          # Enable Java core-library desugaring required by notifications.
           if "isCoreLibraryDesugaringEnabled" not in s:
-              s = re.sub(
-                  r"(compileOptions\s*\{)",
-                  r"\1\n        isCoreLibraryDesugaringEnabled = true",
-                  s,
-                  count=1
-              )
+              if re.search(r'compileOptions\s*\{', s):
+                  s = re.sub(r'(compileOptions\s*\{)',
+                             r'\1\n        isCoreLibraryDesugaringEnabled = true',
+                             s, count=1)
+              else:
+                  s = re.sub(r'(android\s*\{)',
+                             r'\1\n    compileOptions {\n        sourceCompatibility = JavaVersion.VERSION_11\n        targetCompatibility = JavaVersion.VERSION_11\n        isCoreLibraryDesugaringEnabled = true\n    }',
+                             s, count=1)
 
           if "coreLibraryDesugaring(" not in s:
-              s += '''
-          dependencies {
-              coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
-          }
-          '''
+              s += '\n\ndependencies {\n    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")\n}\n'
 
-          p.write_text(s)
-          print("Desugaring configured successfully")
+          gradle.write_text(s)
+
+          # flutter_local_notifications 18.x requires this named argument.
+          patched = False
+          for dart in Path("lib").rglob("*.dart"):
+              source = dart.read_text()
+              marker = "zonedSchedule("
+              start = source.find(marker)
+              if start < 0:
+                  continue
+
+              opening = start + len(marker) - 1
+              depth = 1
+              closing = -1
+              for i in range(opening + 1, len(source)):
+                  if source[i] == "(":
+                      depth += 1
+                  elif source[i] == ")":
+                      depth -= 1
+                      if depth == 0:
+                          closing = i
+                          break
+
+              if closing < 0:
+                  raise SystemExit(f"Could not parse zonedSchedule call in {dart}")
+
+              call = source[opening + 1:closing]
+              if "uiLocalNotificationDateInterpretation" not in call:
+                  addition = (
+                      ",\n      uiLocalNotificationDateInterpretation: "
+                      "UILocalNotificationDateInterpretation.absoluteTime\n    "
+                  )
+                  source = source[:closing] + addition + source[closing:]
+                  dart.write_text(source)
+                  print("Patched notification API:", dart)
+              else:
+                  print("Notification API already patched:", dart)
+              patched = True
+              break
+
+          if not patched:
+              raise SystemExit("zonedSchedule call not found in lib/")
+          
+          print("Android NDK, desugaring, and notification API configured.")
           PY
 
-          flutter pub get
-          flutter build apk --release
+          echo "APP_DIR=$APP_DIR" >> "$GITHUB_ENV"
 
-          mkdir -p "$GITHUB_WORKSPACE/output"
-          cp build/app/outputs/flutter-apk/app-release.apk "$GITHUB_WORKSPACE/output/taj-mahal-smart.apk"
+      - name: Install Dependencies
+        run: |
+          cd "$APP_DIR"
+          flutter pub get
+
+      - name: Build Release APK
+        run: |
+          cd "$APP_DIR"
+          flutter build apk --release
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: taj-mahal-smart-apk
-          path: output/taj-mahal-smart.apk
+          path: ${{ env.APP_DIR }}/build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
