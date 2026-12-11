@@ -32,13 +32,12 @@ jobs:
           set -euo pipefail
 
           mkdir -p extracted
-
           unzip -o taj_mahal_v2_source.zip -d extracted
 
           MAIN_FILE=$(find extracted -type f -path '*/lib/main.dart' | head -n 1)
 
           if [ -z "$MAIN_FILE" ]; then
-            echo "Flutter main.dart not found in source ZIP"
+            echo "Flutter main.dart not found"
             exit 1
           fi
 
@@ -52,8 +51,33 @@ jobs:
 
           flutter create --platforms=android --org com.tajmahal .
 
-          flutter pub get
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
 
+          p = Path("android/app/build.gradle.kts")
+          s = p.read_text()
+
+          if "isCoreLibraryDesugaringEnabled" not in s:
+              s = re.sub(
+                  r"(compileOptions\s*\{)",
+                  r"\1\n        isCoreLibraryDesugaringEnabled = true",
+                  s,
+                  count=1
+              )
+
+          if "coreLibraryDesugaring(" not in s:
+              s += '''
+          dependencies {
+              coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
+          }
+          '''
+
+          p.write_text(s)
+          print("Desugaring configured successfully")
+          PY
+
+          flutter pub get
           flutter build apk --release
 
           mkdir -p "$GITHUB_WORKSPACE/output"
