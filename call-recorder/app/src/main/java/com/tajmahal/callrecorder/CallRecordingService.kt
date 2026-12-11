@@ -127,7 +127,9 @@ class CallRecordingService : Service() {
             @Suppress("DEPRECATION")
             MediaRecorder()
         }
-        mediaRecorder.setAudioSource(MediaRecorder.AudioSource.MIC)
+        // Voice-recognition input is tuned for clear speech and avoids some device-specific mic processing.
+        // Android still may silence third-party capture during cellular calls; speakerphone may be required.
+        mediaRecorder.setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
         mediaRecorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
         mediaRecorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
         mediaRecorder.setAudioSamplingRate(44100)
