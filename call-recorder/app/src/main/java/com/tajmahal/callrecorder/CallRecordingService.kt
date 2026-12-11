@@ -80,9 +80,11 @@ class CallRecordingService : Service() {
 
     private fun startRecording() {
         if (recorder != null) return
+        var candidate: MediaRecorder? = null
         try {
             val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
             val mediaRecorder = createRecorder()
+            candidate = mediaRecorder
             if (Build.VERSION.SDK_INT >= 29) {
                 val values = ContentValues().apply {
                     put(MediaStore.Audio.Media.DISPLAY_NAME, "Call_$stamp.m4a")
@@ -109,8 +111,8 @@ class CallRecordingService : Service() {
             updateNotification("در حال ضبط؛ برای شنیدن طرف مقابل بلندگو را روشن کنید")
         } catch (e: Exception) {
             Log.e(TAG, "Recording could not start", e)
-            try { mediaRecorder.reset() } catch (_: Exception) { }
-            try { mediaRecorder.release() } catch (_: Exception) { }
+            try { candidate?.reset() } catch (_: Exception) { }
+            try { candidate?.release() } catch (_: Exception) { }
             closeRecordingDescriptor()
             pendingRecordingUri?.let { try { contentResolver.delete(it, null, null) } catch (_: Exception) { } }
             pendingRecordingUri = null
